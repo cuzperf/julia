@@ -1568,6 +1568,33 @@ static size_t jl_static_show_x(JL_STREAM *out, jl_value_t *v, struct recur_list 
     return jl_static_show_next_(out, v, NULL, depth, ctx);
 }
 
+// Should `v` (a boxed object of type `vt`) be remembered so that later
+// occurrences of the same object print as a back-reference instead of in
+// full? Only objects that can be expensive to print repeatedly (e.g. strings
+// or arrays shared by many parts of a structure) qualify; objects with
+// compact, special-cased printing are excluded.
+static int jl_static_show_dedup_candidate(jl_value_t *v, jl_datatype_t *vt) JL_NOTSAFEPOINT
+{
+    if (vt == jl_string_type)
+        return 1;
+    if (!jl_is_datatype(vt) || jl_isbits(vt))
+        return 0;
+    if (jl_is_type(v))
+        return 0; // types are printed compactly
+    if (jl_static_is_function_(vt))
+        return 0; // function instances are printed compactly
+    return vt != jl_symbol_type && vt != jl_module_type &&
+           vt != jl_simplevector_type && vt != jl_ssavalue_type &&
+           vt != jl_globalref_type && vt != jl_quotenode_type &&
+           vt != jl_newvarnode_type && vt != jl_gotonode_type &&
+           vt != jl_linenumbernode_type && vt != jl_method_type &&
+           vt != jl_method_instance_type && vt != jl_code_instance_type &&
+           vt != jl_binding_type && vt != jl_binding_partition_type &&
+           vt != jl_typename_type && vt != jl_intrinsic_type &&
+           vt != jl_tvar_type && vt != jl_intersect_type &&
+           vt != jl_vararg_type;
+}
+
 static size_t jl_static_show_next_(JL_STREAM *out, jl_value_t *v, jl_value_t *prev, struct recur_list *depth, jl_static_show_config_t ctx) JL_NOTSAFEPOINT
 {
     // helper for showing a typemap list by following the next pointers
@@ -1620,18 +1647,39 @@ static size_t jl_static_show_next_(JL_STREAM *out, jl_value_t *v, jl_value_t *pr
         dist++;
         p = p->prev;
     }
-    return jl_static_show_x_(out, v, (jl_datatype_t*)jl_typeof(v), newdepth, ctx);
+    jl_datatype_t *vt = (jl_datatype_t*)jl_typeof(v);
+    // The top-level object is not tagged: it can only re-appear as a
+    // descendant through a cycle, which is caught by the circular-reference
+    // check above and rendered as such instead of as a back-reference.
+    if (ctx.seen != NULL && depth != NULL && (uintptr_t)vt >= 4096U &&
+        jl_static_show_dedup_candidate(v, vt)) {
+        void **bp = ptrhash_bp(ctx.seen, (void*)v);
+        if (bp != NULL) {
+            if (*bp == HT_NOTFOUND) {
+                *bp = (void*)v; // mark `v` as printed on first sight
+            } else {
+                // `v` was already printed in full above: emit a back-reference
+                return jl_printf(out, "%p", (void*)v);
+            }
+        }
+    }
+    return jl_static_show_x_(out, v, vt, newdepth, ctx);
 }
 
 JL_DLLEXPORT size_t jl_static_show(JL_STREAM *out, jl_value_t *v) JL_NOTSAFEPOINT
 {
-    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_DEFAULT };
-    return jl_static_show_x(out, v, 0, ctx);
+    htable_t seen;
+    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_DEFAULT,
+                                    /* seen */ htable_new(&seen, 0) };
+    size_t n = jl_static_show_x(out, v, 0, ctx);
+    if (ctx.seen)
+        htable_free(&seen);
+    return n;
 }
 
 JL_DLLEXPORT size_t jl_static_show_func_sig(JL_STREAM *s, jl_value_t *type) JL_NOTSAFEPOINT
 {
-    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_DEFAULT };
+    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_DEFAULT, /* seen */ NULL };
     return jl_static_show_func_sig_(s, type, ctx);
 }
 
@@ -1717,8 +1765,16 @@ JL_DLLEXPORT size_t jl_safe_static_show_(
     jl_set_safe_restore(&buf);
     volatile size_t sz = 0;
     if (!jl_setjmp(buf, 0)) {
+        htable_t seen;
+        int own_seen = 0;
+        if (ctx.seen == NULL) {
+            ctx.seen = htable_new(&seen, 0);
+            own_seen = ctx.seen != NULL;
+        }
         sz += jl_static_show_x(s, (jl_value_t*)v, NULL, ctx);
         sz += jl_printf(s, "\n");
+        if (own_seen)
+            htable_free(&seen);
     }
     else {
         sz += jl_printf(s, "\n!!! ERROR in jl_ -- ABORTING !!!\n");
@@ -1729,20 +1785,20 @@ JL_DLLEXPORT size_t jl_safe_static_show_(
 
 JL_DLLEXPORT size_t jl_safe_static_show(JL_STREAM *s, jl_value_t *v) JL_NOTSAFEPOINT
 {
-    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_DEFAULT };
+    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_DEFAULT, /* seen */ NULL };
     return jl_safe_static_show_(s, v, ctx);
 }
 
 JL_DLLEXPORT void jl_(void *jl_value) JL_NOTSAFEPOINT
 {
-    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_DEFAULT };
+    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_DEFAULT, /* seen */ NULL };
     jl_safe_static_show_((JL_STREAM*)STDERR_FILENO, (jl_value_t*)jl_value, ctx);
 }
 
 // high-verbosity alternative to `jl_`
 JL_DLLEXPORT void jl__(void *jl_value) JL_NOTSAFEPOINT
 {
-    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_FULL };
+    jl_static_show_config_t ctx = { /* verbosity */ JL_STATIC_SHOW_VERBOSITY_FULL, /* seen */ NULL };
     jl_safe_static_show_((JL_STREAM*)STDERR_FILENO, (jl_value_t*)jl_value, ctx);
 }
 

@@ -764,6 +764,11 @@ void jl_set_gs_ctr(uint32_t ctr);
 
 typedef struct _jl_static_show_config_t {
     uint8_t verbosity;
+    // Boxed objects already fully printed, so that objects shared by many
+    // parts of a value (e.g. the source text referenced by every node of a
+    // syntax tree) are printed as a short back-reference instead of
+    // repeatedly. NULL disables deduplication.
+    htable_t *seen;
 } jl_static_show_config_t;
 size_t jl_static_show_func_sig_(JL_STREAM *s, jl_value_t *type, jl_static_show_config_t ctx) JL_NOTSAFEPOINT;
 
