@@ -2027,7 +2027,9 @@ static int subtype_unionall(jl_value_t *t, jl_unionall_t *u, jl_stenv_t *e, int8
             if (vlb)
                 vlb->concrete = 1;
         }
-        else if (!is_leaf_bound(concrete_lb)) {
+        else if ((diagonal && jl_is_typeeq(concrete_lb)) || !is_leaf_bound(concrete_lb)) {
+            // A TypeEq left after widening has no single concrete tag containing
+            // its whole `==`-class, so it cannot witness a diagonal variable.
             ans = 0;
         }
     }

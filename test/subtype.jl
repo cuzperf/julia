@@ -3835,6 +3835,28 @@ let A = Tuple{V, Tuple{S, S} where S>:Tuple{Tuple{T, T} where T<:V}} where V, B 
     @test X <: typeintersect(B, A)
 end
 
+@testset "issue #65629" begin
+    # A TypeEq whose ==-class spans type tags is not a concrete diagonal bound.
+    for I in (Int, Integer)
+        @testset "I = $I" begin
+            let X = Tuple{I}, Y = Tuple{T} where T<:I,
+                P = Tuple{Type{X},Type{Y}}, Q = Tuple{Type{X},Type{X}}, U = Tuple{T,T} where T
+                @test X !== Y
+                @test X == Y
+                @test typeof(X) != typeof(Y)
+                @test Type{X} == Type{Y}
+                @test P == Q
+                @test !(P <: U)
+                @test !(Q <: U)
+                @test !(Tuple{Vararg{Type{X}}} <: (Tuple{Vararg{T}} where T))
+                @test Tuple{Type{Vector},Type{Vector}} <: U
+                @test Tuple{Type{Union{}},Type{Union{}}} <: U
+                @test Tuple{Core.TypeEgal{X},Core.TypeEgal{X}} <: U
+            end
+        end
+    end
+end
+
 abstract type A64753{T,N} end
 struct B64753{T,N,R} <: A64753{T,N} end
 @testset "issue #64718" begin
