@@ -509,6 +509,23 @@ let X = Union{Tuple{S} where S<:Int, Vector{T}} where T
     @test g62001(X, 1) === (X, 1)
 end
 
+# issue #65629: each `Type{X}` slot accepts the whole `==`-class of `X`, whose
+# members can have different runtime tags (`Tuple{Int}` is a DataType while the
+# `==`-equal `Tuple{S} where S<:Int` is a UnionAll). A diagonal method therefore
+# cannot cover a signature declared with `Type{X}` fields, and inference must
+# keep the fallback method reachable.
+struct Box65629
+    x::Type{Tuple{Int}}
+end
+same65629(::T, ::T) where T = true
+same65629(_, _) = false
+check65629(a::Box65629, b::Box65629) = same65629(a.x, b.x)
+let a = Box65629(Tuple{Int}), b = Box65629(Tuple{S} where S<:Int)
+    @test same65629(a.x, b.x) === false
+    @test check65629(a, b) === false
+    @test only(Base.return_types(check65629, Tuple{Box65629,Box65629})) === Bool
+end
+
 # `Tuple{..., Vararg}` is normalized to `Tuple{..., Vararg{Any}}` on construction
 let a = Tuple{Any,Vararg}, b = Tuple{Any,Vararg{Any}}
     @test a === b

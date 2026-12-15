@@ -3896,6 +3896,20 @@ end
         @test !((Tuple{S,S,Ref{S}} where S<:X) <: D)
         @test (Tuple{S,S,Ref{S}} where S<:Type{Vector}) <: D
     end
+
+    @testset "intersection with TypeEq bounds" begin
+        # Intersection needs only one witness: a tag-homogeneous slice of a
+        # multi-kind TypeEq stays nonempty where the subtype direction rejects.
+        Q = Tuple{Type{Tuple{Int}},Type{Tuple{Int}}}
+        A = Tuple{T,T} where T>:Type{Int}
+        D = Tuple{T,T,Any} where T
+        S3 = Tuple{S,S,Ref{S}} where S<:Type{Tuple{Int}}
+        @test typeintersect(U, Q) != Union{}
+        @test typeintersect(A, Tuple{Int,Int}) == Tuple{Int,Int}
+        @test typeintersect(A, Tuple{Int,String}) == Tuple{Int,String}
+        @test typeintersect(D, S3) != Union{}
+        @test typeintersect(U, Tuple{Type{Vector},Type{Vector}}) == Tuple{Type{Vector},Type{Vector}}
+    end
 end
 
 abstract type A64753{T,N} end
