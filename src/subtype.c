@@ -1052,12 +1052,12 @@ static int subtype(jl_value_t *x, jl_value_t *y, jl_stenv_t *e, jl_param_pos_t p
 
 static int local_forall_exists_subtype(jl_value_t *x, jl_value_t *y, jl_stenv_t *e, jl_param_pos_t param, int limit_slow) JL_CANSAFEPOINT;
 
-static int is_leaf_typevar(jl_tvar_t *v) JL_NOTSAFEPOINT;
+static int is_leaf_typevar(jl_tvar_t *v) JL_CANSAFEPOINT;
 
 // Check whether env (variable bounds & diagonality) changed compared to saved env.
 static int vb_body_occurs_inv(jl_varbinding_t *vb) JL_NOTSAFEPOINT;
 
-static int env_unchanged(jl_stenv_t *e, jl_savedenv_t *se) JL_NOTSAFEPOINT
+static int env_unchanged(jl_stenv_t *e, jl_savedenv_t *se) JL_CANSAFEPOINT
 {
     jl_value_t **roots = NULL;
     if (se->gcframe.nroots == JL_GC_ENCODE_PUSHARGS(1)) {
@@ -1078,7 +1078,7 @@ static int env_unchanged(jl_stenv_t *e, jl_savedenv_t *se) JL_NOTSAFEPOINT
             int8_t saved_cov = se->buf[j];     // saved occurs_cov
             int8_t saved_diag = se->buf[j+1];  // saved cov_diag
             int8_t saved_max = saved_cov > saved_diag ? saved_cov : saved_diag;
-            if (is_leaf_typevar(v->var) && cov_count(v) > 1 && saved_max <= 1 && !vb_body_occurs_inv(v))
+            if (cov_count(v) > 1 && saved_max <= 1 && is_leaf_typevar(v->var) && !vb_body_occurs_inv(v))
                 return 0; // check if a variable became diagonal from non-diagonal
             if (v->lb_required != se->buf[j+4])
                 return 0; // check if envout constrainedness changed
@@ -1488,11 +1488,6 @@ int is_leaf_bound(jl_value_t *v) JL_NOTSAFEPOINT
     return !jl_is_type(v) && !jl_is_typevar(v);
 }
 
-static int is_leaf_typevar(jl_tvar_t *v) JL_NOTSAFEPOINT
-{
-    return is_leaf_bound(v->lb);
-}
-
 typedef struct _typeeq_varctx_t {
     jl_tvar_t *var;
     int pinned; // lb === ub: occurrences behave like that closed bound
@@ -1509,27 +1504,26 @@ static typeeq_varctx_t *typeeq_lookup_var(typeeq_varctx_t *env, jl_tvar_t *v) JL
     return NULL;
 }
 
-static int typeeq_vars_bound_in_env(jl_value_t *t, jl_stenv_t *e, typeeq_varctx_t *wenv) JL_NOTSAFEPOINT;
+static int typeeq_is_dangling_key(jl_value_t *t, jl_stenv_t *e, typeeq_varctx_t *wenv) JL_NOTSAFEPOINT;
+static jl_value_t *typeeq_unpin_tvar(jl_value_t *tp0 JL_PROPAGATES_ROOT) JL_CANSAFEPOINT;
 static int typeeq_kind_mask(jl_value_t *t) JL_NOTSAFEPOINT;
 static int typeeq_mask_le(int mask, jl_value_t *y) JL_NOTSAFEPOINT;
 
-// The concrete tag containing `t` when `t` pins one object: `typeof(T)` for a
-// `TypeEgal{T}` (sole member `T`), for `Type{Union{}}` (`== TypeofBottom`),
-// and for a dangling-var dispatch key (see `typeeq_vars_bound_in_env`). Any
-// other `Type{T}` has members of several tags and no concrete supertype, so
-// there is nothing to widen to (#33136).
-static jl_value_t *widen_pinned_Type(jl_value_t *t JL_PROPAGATES_ROOT, jl_stenv_t *e, typeeq_varctx_t *wenv) JL_NOTSAFEPOINT
+static int typeeq_has_single_kind(jl_value_t *T) JL_NOTSAFEPOINT
 {
-    if (jl_is_typeegal(t))
-        return jl_typeof(jl_typeegal_T(t));
-    if (jl_is_typeeq(t) && !jl_is_typevar(jl_typeeq_T(t))) {
-        jl_value_t *T = jl_typeeq_T(t);
-        if (T == jl_bottom_type)
-            return (jl_value_t*)jl_typeofbottom_type;
-        if (jl_has_free_typevars(T) && !typeeq_vars_bound_in_env(T, e, wenv))
-            return jl_typeof(T);
+    return typeeq_mask_le(typeeq_kind_mask(T), jl_typeof(T));
+}
+
+static int is_leaf_typevar(jl_tvar_t *v) JL_CANSAFEPOINT
+{
+    // Like an abstract lower bound, a declared Type{T} spanning several
+    // kinds cannot require a diagonal variable to be concrete (#26453).
+    if (jl_is_typeeq(v->lb)) {
+        jl_value_t *T = typeeq_unpin_tvar(jl_typeeq_T(v->lb));
+        if (!jl_has_free_typevars(T))
+            return typeeq_has_single_kind(T);
     }
-    return NULL;
+    return is_leaf_bound(v->lb);
 }
 
 // Widen a `Type{X}` lower bound to a type tag for the diagonal-concreteness
@@ -1539,16 +1533,21 @@ static jl_value_t *widen_pinned_Type(jl_value_t *t JL_PROPAGATES_ROOT, jl_stenv_
 // existential (intersection) direction the tag instead selects the (nonempty)
 // tag-homogeneous slice of the members as the witness for the diagonal
 // variable, so the unconditional tag is a valid choice there.
-static jl_value_t *widen_Type_if_concrete(jl_value_t *t JL_PROPAGATES_ROOT, jl_stenv_t *e, typeeq_varctx_t *wenv, int existential) JL_NOTSAFEPOINT
+static jl_value_t *widen_Type_if_concrete(jl_value_t *t JL_PROPAGATES_ROOT, jl_stenv_t *e, typeeq_varctx_t *wenv, int existential) JL_CANSAFEPOINT
 {
-    jl_value_t *w = widen_pinned_Type(t, e, wenv);
-    if (w == NULL && jl_is_typeeq(t) && !jl_is_typevar(jl_typeeq_T(t))) {
-        jl_value_t *tag = jl_typeof(jl_typeeq_T(t));
-        if (existential || typeeq_mask_le(typeeq_kind_mask(jl_typeeq_T(t)), tag))
-            w = tag;
+    if (jl_is_typeegal(t))
+        return jl_typeof(jl_typeegal_T(t));
+    if (jl_is_typeeq(t)) {
+        // Equal bounds on S give Type{S} the same kind cover as Type{lb}.
+        jl_value_t *T = jl_typeeq_T(t);
+        if (!existential)
+            T = typeeq_unpin_tvar(T);
+        if (jl_is_typevar(T))
+            return t;
+        if (existential || typeeq_is_dangling_key(T, e, wenv) || typeeq_has_single_kind(T))
+            return jl_typeof(T);
+        return t;
     }
-    if (w != NULL)
-        return w;
     if (jl_is_uniontype(t)) {
         jl_value_t *a = widen_Type_if_concrete(((jl_uniontype_t*)t)->a, e, wenv, existential);
         jl_value_t *b = widen_Type_if_concrete(((jl_uniontype_t*)t)->b, e, wenv, existential);
@@ -1564,6 +1563,15 @@ static jl_value_t *widen_Type_if_concrete(jl_value_t *t JL_PROPAGATES_ROOT, jl_s
             return body;
     }
     return t;
+}
+
+// A propagated diagonal constraint also applies to bounds of non-diagonal
+// variables. In subtyping a TypeEq must fit in a single concrete tag.
+static int is_diagonal_bound(jl_value_t *t, jl_stenv_t *e) JL_CANSAFEPOINT
+{
+    if (jl_is_typeeq(t) && !e->intersection)
+        return widen_Type_if_concrete(t, e, NULL, 0) != t;
+    return is_leaf_bound(t);
 }
 
 static int try_subtype_in_env_existential(jl_value_t *a, jl_value_t *b, jl_stenv_t *e) JL_CANSAFEPOINT;
@@ -2014,9 +2022,11 @@ static int subtype_unionall(jl_value_t *t, jl_unionall_t *u, jl_stenv_t *e, int8
     // view for checks and envout; keep `vb.lb` structurally precise.
     int widen_lb = !vb.occurs_inv && (diagonal || (vb.occurs_cov == 1 && vb.cov_diag == 0));
     jl_value_t *widened_lb = widen_lb ? widen_Type_if_concrete(vb.lb, e, NULL, e->intersection) : vb.lb;
-    if (ans && (vb.concrete || (diagonal && is_leaf_typevar(u->var)))) {
+    // A left-side variable needs no witness of its own. Check it only
+    // when a right-side diagonal variable has imposed concreteness on it.
+    if (ans && (vb.concrete || (R && diagonal && is_leaf_typevar(u->var)))) {
         jl_value_t *concrete_lb = diagonal ? widened_lb : vb.lb;
-        if (vb.concrete && !diagonal && !is_leaf_bound(vb.ub)) {
+        if (!diagonal && !is_diagonal_bound(vb.ub, e)) {
             // a non-diagonal var can only be a subtype of a diagonal var if its
             // upper bound is concrete.
             ans = 0;
@@ -2027,7 +2037,7 @@ static int subtype_unionall(jl_value_t *t, jl_unionall_t *u, jl_stenv_t *e, int8
             if (vlb)
                 vlb->concrete = 1;
         }
-        else if (!is_leaf_bound(concrete_lb)) {
+        else if (!is_diagonal_bound(concrete_lb, e)) {
             ans = 0;
         }
     }
