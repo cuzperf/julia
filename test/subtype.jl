@@ -3838,21 +3838,19 @@ end
 @testset "issue #65629" begin
     # A TypeEq whose ==-class spans type tags is not a concrete diagonal bound.
     U = Tuple{T,T} where T
-    for I in (Int, Integer)
-        @testset "I = $I" begin
-            let X = Tuple{I}, Y = Tuple{T} where T<:I,
-                P = Tuple{Type{X},Type{Y}}, Q = Tuple{Type{X},Type{X}}
-                @test X !== Y
-                @test X == Y
-                @test typeof(X) != typeof(Y)
-                @test Type{X} == Type{Y}
-                @test P == Q
-                @test !(P <: U)
-                @test !(Q <: U)
-                @test !((Tuple{Type{S},Type{S}} where X<:S<:X) <: U)
-                @test !(Tuple{Vararg{Type{X}}} <: (Tuple{Vararg{T}} where T))
-                @test Tuple{Core.TypeEgal{X},Core.TypeEgal{X}} <: U
-            end
+    @testset "I = $I" for I in (Int, Integer)
+        let X = Tuple{I}, Y = Tuple{T} where T<:I,
+            P = Tuple{Type{X},Type{Y}}, Q = Tuple{Type{X},Type{X}}
+            @test X !== Y
+            @test X == Y
+            @test typeof(X) != typeof(Y)
+            @test Type{X} == Type{Y}
+            @test P == Q
+            @test !(P <: U)
+            @test !(Q <: U)
+            @test !((Tuple{Type{S},Type{S}} where X<:S<:X) <: U)
+            @test !(Tuple{Vararg{Type{X}}} <: (Tuple{Vararg{T}} where T))
+            @test Tuple{Core.TypeEgal{X},Core.TypeEgal{X}} <: U
         end
     end
 
