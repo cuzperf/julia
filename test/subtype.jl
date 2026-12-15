@@ -3837,10 +3837,11 @@ end
 
 @testset "issue #65629" begin
     # A TypeEq whose ==-class spans type tags is not a concrete diagonal bound.
+    U = Tuple{T,T} where T
     for I in (Int, Integer)
         @testset "I = $I" begin
             let X = Tuple{I}, Y = Tuple{T} where T<:I,
-                P = Tuple{Type{X},Type{Y}}, Q = Tuple{Type{X},Type{X}}, U = Tuple{T,T} where T
+                P = Tuple{Type{X},Type{Y}}, Q = Tuple{Type{X},Type{X}}
                 @test X !== Y
                 @test X == Y
                 @test typeof(X) != typeof(Y)
@@ -3848,12 +3849,37 @@ end
                 @test P == Q
                 @test !(P <: U)
                 @test !(Q <: U)
+                @test !((Tuple{Type{S},Type{S}} where X<:S<:X) <: U)
                 @test !(Tuple{Vararg{Type{X}}} <: (Tuple{Vararg{T}} where T))
-                @test Tuple{Type{Vector},Type{Vector}} <: U
-                @test Tuple{Type{Union{}},Type{Union{}}} <: U
                 @test Tuple{Core.TypeEgal{X},Core.TypeEgal{X}} <: U
             end
         end
+    end
+
+    @testset "single kind, X = $X" for X in (Vector, Pair, Union{})
+        A = Tuple{Type{X},Type{X}}
+        B = Tuple{Type{S},Type{S}} where X<:S<:X
+        @test A == B
+        @test A <: U
+        @test_broken B <: U
+    end
+
+    @testset "TypeEq lower bound on the left" begin
+        A = Tuple{T,Union{T,Int}} where T>:Type{Int}
+        B = Tuple{Any,Any}
+        @test Tuple{Any,Int} <: A
+        @test_broken A <: B
+        @test_broken Union{A,B} === B
+    end
+
+    @testset "diagonal constraint through an invariant parameter" begin
+        X = Type{Tuple{Int}}
+        A = Tuple{X,X,Ref{X}}
+        B = Tuple{S,S,Ref{S}} where X<:S<:X
+        D = Tuple{T,T,Any} where T
+        @test A == B
+        @test !(A <: D)
+        @test_broken !(B <: D)
     end
 end
 
