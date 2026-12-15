@@ -3859,15 +3859,30 @@ end
         B = Tuple{Type{S},Type{S}} where X<:S<:X
         @test A == B
         @test A <: U
-        @test_broken B <: U
+        @test B <: U
+        @test (Tuple{Type{X},Type{S}} where X<:S<:X) <: U
     end
 
-    @testset "TypeEq lower bound on the left" begin
+    let Y = Pair{T,S} where {S,T}
+        @test Pair == Y
+        @test Pair !== Y
+        @test (Tuple{Type{S},Type{S}} where Pair<:S<:Y) <: U
+    end
+
+    @testset "declared TypeEq lower bound" begin
         A = Tuple{T,Union{T,Int}} where T>:Type{Int}
         B = Tuple{Any,Any}
         @test Tuple{Any,Int} <: A
-        @test_broken A <: B
-        @test_broken Union{A,B} === B
+        @test A <: B
+        @test Union{A,B} === B
+        @test (Tuple{T,Union{T,Int}} where {S,T>:Type{S}}) <: B
+        X = Type{Int}
+        C = Tuple{T,T} where X<:T<:X
+        @test C == Tuple{X,X}
+        @test C == (Tuple{T,T} where {Int<:S<:Int,Type{S}<:T<:Type{S}})
+        @test !(C <: U)
+        @test B <: (Tuple{T,T} where T>:Type{Int})
+        @test !(B <: (Tuple{T,T} where T>:Type{Vector}))
     end
 
     @testset "diagonal constraint through an invariant parameter" begin
@@ -3877,7 +3892,9 @@ end
         D = Tuple{T,T,Any} where T
         @test A == B
         @test !(A <: D)
-        @test_broken !(B <: D)
+        @test !(B <: D)
+        @test !((Tuple{S,S,Ref{S}} where S<:X) <: D)
+        @test (Tuple{S,S,Ref{S}} where S<:Type{Vector}) <: D
     end
 end
 
