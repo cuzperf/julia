@@ -3885,6 +3885,33 @@ end
         @test !(B <: (Tuple{T,T} where T>:Type{Vector}))
     end
 
+    # Equivalent spellings of Vector must impose the same diagonal restriction.
+    let Y = Vector{T} where {S,T<:S},
+        A = Tuple{T,T} where T>:Type{Vector},
+        B = Tuple{T,T} where T>:Type{Y}
+        @test Type{Y} == Type{Vector}
+        @test !((1, "x") isa A)
+        @test_broken !((1, "x") isa B)
+    end
+
+    # Ref{S} fixes S to Int, so the same pair must match before and after substitution.
+    let G = Tuple{Ref{S},T,T} where {S,T>:Type{S}}, x = (Ref(1), 1, "x")
+        @test x isa G{Int}
+        @test_broken x isa G
+        @test_broken typeintersect(typeof(x), G) == typeof(x)
+    end
+
+    # Rechecking S's bounds for both T and V doubles the work at each level.
+    # The UnionAll spelling of the lower bound makes this visible in allocations.
+    let lo = Tuple{T,T} where T>:Integer, pair = Tuple{Any,Any}, hi = pair
+        @test lo == pair
+        for _ in 1:12
+            hi = Tuple{T,V} where {lo<:S<:hi, T>:Type{S}, V>:Type{S}}
+        end
+        @test hi <: pair
+        @test_broken @allocations(hi <: pair) < 1_000
+    end
+
     @testset "diagonal constraint through an invariant parameter" begin
         X = Type{Tuple{Int}}
         A = Tuple{X,X,Ref{X}}
