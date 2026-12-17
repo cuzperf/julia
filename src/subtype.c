@@ -100,6 +100,7 @@ typedef struct jl_varbinding_t {
                         // scope (the outer scope or any consistency check),
                         // rather than summed across consistency checks.
     int8_t concrete;    // 1 if another variable has a constraint forcing this one to be concrete
+    int8_t typeeq_pinned; // cached equality of the closed declared bounds (0 unknown, 1 yes, -1 no)
     int8_t max_offset;  // record the maximum positive offset of the variable (up to 32)
                         // max_offset < 0 if this variable occurs outside VarargNum.
     // constraintkind: in covariant position, we try three different ways to compute var ∩ type:
@@ -1518,12 +1519,38 @@ static int typeeq_has_single_kind(jl_value_t *T) JL_NOTSAFEPOINT
 // tightly than its declaration in T>:Type{S}.
 static jl_value_t *typeeq_bound_param(jl_value_t *T, jl_stenv_t *e, typeeq_varctx_t *wenv) JL_CANSAFEPOINT
 {
-    if (e && jl_is_typevar(T) && !typeeq_lookup_var(wenv, (jl_tvar_t*)T)) {
-        jl_varbinding_t *b = lookup(e, (jl_tvar_t*)T);
-        if (b && b->lb == b->ub && !jl_has_free_typevars(b->lb))
-            return b->lb;
+    if (jl_is_typevar(T)) {
+        jl_tvar_t *v = (jl_tvar_t*)T;
+        jl_varbinding_t *b = e && !typeeq_lookup_var(wenv, v) ? lookup(e, v) : NULL;
+        if (b) {
+            if (b->lb == b->ub && !jl_has_free_typevars(b->lb))
+                return b->lb;
+            // Several diagonal variables can depend on the same S. Rechecking
+            // S's bounds for each one can recurse exponentially. Only cache
+            // the declaration, which is independent of union backtracking.
+            if (v->lb != v->ub) {
+                if (!b->typeeq_pinned)
+                    b->typeeq_pinned = typeeq_unpin_tvar(T) == T ? -1 : 1;
+                return b->typeeq_pinned > 0 ? v->lb : T;
+            }
+        }
+        return typeeq_unpin_tvar(T);
     }
-    return typeeq_unpin_tvar(T);
+    // A fixed parameter can also occur inside the selector, as in Type{Tuple{S}}.
+    if (e && jl_has_free_typevars(T)) {
+        JL_GC_PUSH1(&T);
+        for (jl_varbinding_t *b = e->vars; b; b = b->prev) {
+            if (b->lb != b->ub || jl_has_free_typevars(b->lb) ||
+                typeeq_lookup_var(wenv, b->var) || !jl_has_typevar(T, b->var))
+                continue;
+            jl_value_t *p = jl_substitute_var_nothrow(T, b->var, b->lb, 1);
+            if (p == NULL)
+                break;
+            T = p;
+        }
+        JL_GC_POP();
+    }
+    return T;
 }
 
 static int is_leaf_typevar(jl_tvar_t *v, jl_stenv_t *e) JL_CANSAFEPOINT
@@ -1534,8 +1561,9 @@ static int is_leaf_typevar(jl_tvar_t *v, jl_stenv_t *e) JL_CANSAFEPOINT
         jl_value_t *T = typeeq_bound_param(jl_typeeq_T(v->lb), e, NULL);
         if (!jl_has_free_typevars(T))
             return typeeq_has_single_kind(T);
-        // Without an environment, defer the decision to full subtyping.
-        return e != NULL;
+        // An unresolved S may still admit a multi-kind Type{S}. Don't
+        // discard that witness in intersection or in the obvious fast path.
+        return e != NULL && !e->intersection;
     }
     return is_leaf_bound(v->lb);
 }
@@ -1577,6 +1605,31 @@ static jl_value_t *widen_Type_if_concrete(jl_value_t *t JL_PROPAGATES_ROOT, jl_s
             return body;
     }
     return t;
+}
+
+// A join may have kept Union{V,Type{S}} because S wasn't fixed yet or
+// because V's declared lower bound used a different spelling of Type{S}.
+// Once the bounds agree, propagate the diagonal requirement to V itself.
+static jl_value_t *diagonal_lower_bound(jl_value_t *t JL_PROPAGATES_ROOT, jl_stenv_t *e) JL_CANSAFEPOINT
+{
+    if (!jl_is_uniontype(t))
+        return t;
+    jl_uniontype_t *u = (jl_uniontype_t*)t;
+    jl_value_t *v = jl_is_typevar(u->a) ? u->a : u->b;
+    jl_value_t *x = v == u->a ? u->b : u->a;
+    if (!jl_is_typevar(v) || !jl_is_typeeq(x))
+        return t;
+    jl_value_t *lb = ((jl_tvar_t*)v)->lb;
+    if (!jl_is_typeeq(lb))
+        return t;
+    jl_value_t *a = NULL, *b = NULL;
+    JL_GC_PUSH2(&a, &b);
+    a = typeeq_bound_param(jl_typeeq_T(x), e, NULL);
+    b = typeeq_bound_param(jl_typeeq_T(lb), e, NULL);
+    int same = a == b || (jl_is_type(a) && jl_typeof(a) == jl_typeof(b) &&
+                          !jl_has_free_typevars(a) && !jl_has_free_typevars(b) && jl_types_equal(a, b));
+    JL_GC_POP();
+    return same ? v : t;
 }
 
 // A propagated diagonal constraint also applies to bounds of non-diagonal
@@ -2044,14 +2097,14 @@ static int subtype_unionall(jl_value_t *t, jl_unionall_t *u, jl_stenv_t *e, int8
                    (diagonal || (need_envout && vb.occurs_cov == 1 && vb.cov_diag == 0));
     jl_value_t *widened_lb = widen_lb ? widen_Type_if_concrete(vb.lb, e, NULL, e->intersection) : vb.lb;
     if (check_concrete) {
-        jl_value_t *concrete_lb = diagonal ? widened_lb : vb.lb;
+        jl_value_t *concrete_lb = diagonal ? diagonal_lower_bound(widened_lb, e) : vb.lb;
         if (!diagonal && !is_diagonal_bound(vb.ub, e)) {
             // a non-diagonal var can only be a subtype of a diagonal var if its
             // upper bound is concrete.
             ans = 0;
         }
-        else if (jl_is_typevar(vb.lb)) {
-            jl_tvar_t *v = (jl_tvar_t*)vb.lb;
+        else if (jl_is_typevar(concrete_lb)) {
+            jl_tvar_t *v = (jl_tvar_t*)concrete_lb;
             jl_varbinding_t *vlb = lookup(e, v);
             if (vlb)
                 vlb->concrete = 1;
@@ -2710,12 +2763,13 @@ static int typeeq_wrapperlike(jl_value_t *t) JL_NOTSAFEPOINT
             continue;
         if (v->lb != jl_bottom_type || jl_has_free_typevars(v->ub))
             return 0;
-        // S used only as the upper bound of T can be set to its own
-        // upper bound, as in Vector{T} where {S,T<:S} == Vector.
+        // When S is used only to bound T, choose S's upper bound for
+        // T<:S (also T<:Union{S,...}) or Bottom for T>:S.
         while (jl_is_unionall(t)) {
             jl_unionall_t *inner = (jl_unionall_t*)t;
-            if (inner->var->ub != (jl_value_t*)v || inner->var->lb != jl_bottom_type ||
-                jl_has_typevar(inner->body, v))
+            int upper = inner->var->lb == jl_bottom_type && in_union(inner->var->ub, (jl_value_t*)v);
+            int lower = inner->var->lb == (jl_value_t*)v && inner->var->ub == (jl_value_t*)jl_any_type;
+            if (!(upper || lower) || jl_has_typevar(inner->body, v))
                 break;
             v = inner->var;
             t = inner->body;
@@ -5379,12 +5433,12 @@ static jl_value_t *intersect_unionall_(jl_value_t *t, jl_unionall_t *u, jl_stenv
         btemp = btemp->prev;
     }
     u = unalias_unionall(u, e);
-    JL_GC_PUSH1(&u);
+    jl_value_t *res = NULL;
+    JL_GC_PUSH2(&u, &res);
     if (may_capture_free_var(t, u->var, e))
         u = jl_rename_unionall(u);
     vb->var = u->var;
     e->vars = vb;
-    jl_value_t *res;
     if (R) {
         e->envidx++;
         res = intersect(t, u->body, e, param);
@@ -5431,9 +5485,7 @@ static jl_value_t *intersect_unionall_(jl_value_t *t, jl_unionall_t *u, jl_stenv
             res = jl_bottom_type;
         }
         else {
-            JL_GC_PUSH1(&res);
             vb->ub = omit_bad_union(vb->ub, u->var);
-            JL_GC_POP();
             if (vb->ub == jl_bottom_type && (cov_count(vb) || vb->ub != vb->lb))
                 res = jl_bottom_type;
         }

@@ -526,6 +526,20 @@ let a = Box65629(Tuple{Int}), b = Box65629(Tuple{S} where S<:Int)
     @test only(Base.return_types(check65629, Tuple{Box65629,Box65629})) === Bool
 end
 
+# Inference sees only Ref, but dispatch can fix S to either Int or Vector.
+struct RefBox65629
+    r::Ref
+end
+match65629(::Ref{S}, ::T, ::T) where {S,T>:Type{S}} = true
+match65629(_, _, _) = false
+call65629(b::RefBox65629) = match65629(b.r, 1, "x")
+isa65629(b::RefBox65629) = (b.r, 1, "x") isa (Tuple{Ref{S},T,T} where {S,T>:Type{S}})
+for (r, expected) in ((Ref(1), true), (Ref{Vector}(), false))
+    @test match65629(r, 1, "x") === expected
+    @test call65629(RefBox65629(r)) === expected
+    @test isa65629(RefBox65629(r)) === expected
+end
+
 # `Tuple{..., Vararg}` is normalized to `Tuple{..., Vararg{Any}}` on construction
 let a = Tuple{Any,Vararg}, b = Tuple{Any,Vararg{Any}}
     @test a === b

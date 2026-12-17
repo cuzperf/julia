@@ -2786,8 +2786,10 @@ static int may_substitute_ub_visit(jl_value_t *v, int pos, jl_typeenv_t *binders
 {
     may_substitute_ub_ctx_t *ctx = (may_substitute_ub_ctx_t*)ctx_;
     if (v == (jl_value_t*)ctx->var) {
-        // treat as invariant inside vararg, for the sake of this algorithm
-        if ((pos & JL_WALK_INVARIANT) || ((pos & JL_WALK_VARARG) && !jl_is_concrete_type(ctx->var->ub)))
+        // Substituting an upper bound into a lower bound can shrink the type:
+        // Vector{T} where {S,T>:S} would become Vector{T} where T>:Any.
+        if ((pos & (JL_WALK_INVARIANT | JL_WALK_LB)) ||
+            ((pos & JL_WALK_VARARG) && !jl_is_concrete_type(ctx->var->ub)))
             return 1;
         ctx->cov_count++;
         return !(ctx->cov_count <= 1 || jl_is_concrete_type(ctx->var->ub));
@@ -2799,7 +2801,7 @@ static int may_substitute_ub_visit(jl_value_t *v, int pos, jl_typeenv_t *binders
 
 // Check whether `var` may be replaced with its upper bound `ub` in `v where var<:ub`
 // Conditions:
-//  * `var` does not appear in invariant position
+//  * `var` does not appear in invariant position or in a lower bound
 //  * `var` appears at most once (in covariant position) and not in a `Vararg`
 //    unless the upper bound is concrete (diagonal rule)
 JL_TYPE_WALKER(may_not_substitute_ub_walk, may_substitute_ub_visit)

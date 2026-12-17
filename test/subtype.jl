@@ -3886,13 +3886,19 @@ end
     end
 
     # Equivalent spellings of Vector must impose the same diagonal restriction.
-    let Y = Vector{T} where {S,T<:S},
-        A = Tuple{T,T} where T>:Type{Vector},
+    for Y in (Vector{T} where {S,T<:S}, Vector{T} where {S,T>:S},
+              Vector{T} where {S,T<:Union{S,Int}})
+        A = Tuple{T,T} where T>:Type{Vector}
         B = Tuple{T,T} where T>:Type{Y}
+        @test Y == Vector
         @test Type{Y} == Type{Vector}
         @test Type{Y} <: UnionAll
+        @test Tuple{Type{Y}} == Tuple{Type{Vector}}
+        @test Tuple{Type{Y},Type{Y}} <: U
+        @test A == B
         @test !((1, "x") isa A)
         @test !((1, "x") isa B)
+        @test (Vector, Pair) isa B
     end
 
     # Fixing S through Ref{S} must give the same diagonal constraint as substituting S.
@@ -3901,13 +3907,43 @@ end
         x = (Ref(1), 1, "x")
         @test x isa G{Int}
         @test x isa G
+        @test G{Int} <: G
+        @test G{Vector} <: G
+        @test G{Union{}} <: G
         @test typeintersect(typeof(x), G) == typeof(x)
         @test typeintersect(G, typeof(x)) == typeof(x)
+        # A less precise first slot must still include the match with S = Int.
+        for A in (Tuple{Ref,Int,String}, Tuple{Any,Int,String}, Tuple{Base.RefValue,Int,String})
+            @test typeof(x) <: typeintersect(A, G)
+            @test typeof(x) <: typeintersect(G, A)
+        end
         y = (Ref{Vector}(), 1, "x")
         @test !(y isa G)
         @test typeintersect(typeof(y), G) == Union{}
         @test (Ref{Vector}(), Vector, Pair) isa G
         @test (Ref{Union{}}(), Union{}, Union{}) isa G
+    end
+
+    # The join of the first two slots precedes the invariant match in the last slot.
+    let G = Tuple{T,T,Ref{S}} where {S,T>:Type{S}}
+        @test G{Vector} <: G
+        @test (1, "x", Ref(1)) isa G
+        @test !((1, "x", Ref{Vector}()) isa G)
+    end
+
+    # Invariant matches also fix variables nested inside the selector.
+    for G in (Tuple{Ref{S},T,T} where {S,T>:Type{Tuple{S}}},
+              Tuple{Ref{S},T,T} where {S,T>:Type{Vector{S}}})
+        x = (Ref(1), 1, "x")
+        @test x isa G{Int}
+        @test x isa G
+        @test G{Int} <: G
+        @test typeintersect(typeof(x), G) == typeof(x)
+        @test typeintersect(G, typeof(x)) == typeof(x)
+    end
+    let G = Tuple{Ref{S},Ref{V},T,T} where {S,V,T>:Type{Tuple{S,V}}}
+        @test G{Int,Vector} <: G
+        @test (Ref(1), Ref{Vector}(), 1, "x") isa G
     end
 
     # Rechecking S's bounds for both T and V doubles the work at each level.
@@ -3919,6 +3955,15 @@ end
         end
         @test hi <: pair
         @test @allocations(hi <: pair) < 1_000
+    end
+
+    # Both diagonal variables on the right need the same equality check for S.
+    let lo = Tuple{T,T,T,T} where T>:Integer, hi = Tuple{Any,Any,Any,Any}
+        for _ in 1:12
+            hi = Tuple{T,T,V,V} where {lo<:S<:hi, T>:Type{S}, V>:Type{S}}
+        end
+        @test lo <: hi
+        @test @allocations(lo <: hi) < 1_000
     end
 
     @testset "diagonal constraint through an invariant parameter" begin
