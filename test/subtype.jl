@@ -3901,6 +3901,29 @@ end
         @test (Vector, Pair) isa B
     end
 
+    # Pinning T to S on both sides still gives the full Vector wrapper.
+    let Y = Vector{T} where {S,S<:T<:S}
+        @test Y == Vector
+        @test Y isa Type{Vector}
+        @test_broken Type{Y} <: UnionAll
+        @test_broken !((1, "x") isa (Tuple{T,T} where T>:Type{Y}))
+    end
+
+    # Narrowing a covariant first slot must preserve the match with S = Int.
+    let G = Tuple{S,T,T} where {S,T>:Type{S}}
+        @test Tuple{Any,Int,String} <: G
+        @test Tuple{Int,Int,String} <: G{Int}
+        @test_broken Tuple{Int,Int,String} <: G
+    end
+
+    # An invariant match for S also fixes X through its equal bounds.
+    let G = Tuple{Ref{S},T,T} where {S,S<:X<:S,T>:Type{X}}
+        x = (Ref(1), 1, "x")
+        @test x isa G{Int}
+        @test_broken x isa G
+        @test_broken G{Int} <: G
+    end
+
     # Fixing S through Ref{S} must give the same diagonal constraint as substituting S.
     for G in (Tuple{Ref{S},T,T} where {S,T>:Type{S}},
               Tuple{Ref{S},Vararg{T}} where {S,T>:Type{S}})

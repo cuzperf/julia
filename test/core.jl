@@ -540,6 +540,30 @@ for (r, expected) in ((Ref(1), true), (Ref{Vector}(), false))
     @test isa65629(RefBox65629(r)) === expected
 end
 
+# Reading the first argument through an Any field must preserve the S = Int witness.
+struct AnyBox65629
+    x::Any
+end
+const Covariant65629 = Tuple{S,T,T} where {S,T>:Type{S}}
+isa65629(b::AnyBox65629) = (b.x, 1, "x") isa Covariant65629
+let b = AnyBox65629(1)
+    direct = (b.x, 1, "x") isa Covariant65629
+    @test_broken (direct, isa65629(b)) === (true, true)
+end
+
+# Dispatch through a Type{Vector} field must agree with dispatch on an equal spelling.
+struct VectorBox65629
+    x::Type{Vector}
+end
+matchtype65629(::Type{S}, ::T, ::T) where {S,T>:Type{S}} = true
+matchtype65629(_, _, _) = false
+call65629(b::VectorBox65629) = matchtype65629(b.x, 1, "x")
+let Y = Vector{T} where {S,S<:T<:S}
+    @test matchtype65629(Vector, 1, "x") === false
+    direct = matchtype65629(Y, 1, "x")
+    @test_broken (direct, call65629(VectorBox65629(Y))) === (false, false)
+end
+
 # `Tuple{..., Vararg}` is normalized to `Tuple{..., Vararg{Any}}` on construction
 let a = Tuple{Any,Vararg}, b = Tuple{Any,Vararg{Any}}
     @test a === b
