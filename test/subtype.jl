@@ -3901,6 +3901,12 @@ end
         @test (Vector, Pair) isa B
     end
 
+    # Equal TypeEq objects must have equal hashes for type-keyed dictionaries.
+    let Y = Vector{T} where {S,T<:Union{S,Int}}
+        @test_broken hash(Type{Y}) == hash(Type{Vector})
+        @test_broken get(Dict(Type{Vector} => 1), Type{Y}, 0) == 1
+    end
+
     # Pinning T to S on both sides still gives the full Vector wrapper.
     let Y = Vector{T} where {S,S<:T<:S}
         @test Y == Vector
