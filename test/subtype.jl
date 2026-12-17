@@ -3835,6 +3835,119 @@ let A = Tuple{V, Tuple{S, S} where S>:Tuple{Tuple{T, T} where T<:V}} where V, B 
     @test X <: typeintersect(B, A)
 end
 
+@testset "issue #65629" begin
+    # A TypeEq whose ==-class spans type tags is not a concrete diagonal bound.
+    U = Tuple{T,T} where T
+    @testset "I = $I" for I in (Int, Integer)
+        let X = Tuple{I}, Y = Tuple{T} where T<:I,
+            P = Tuple{Type{X},Type{Y}}, Q = Tuple{Type{X},Type{X}}
+            @test X !== Y
+            @test X == Y
+            @test typeof(X) != typeof(Y)
+            @test Type{X} == Type{Y}
+            @test P == Q
+            @test !(P <: U)
+            @test !(Q <: U)
+            @test !((Tuple{Type{S},Type{S}} where X<:S<:X) <: U)
+            @test !(Tuple{Vararg{Type{X}}} <: (Tuple{Vararg{T}} where T))
+            @test Tuple{Core.TypeEgal{X},Core.TypeEgal{X}} <: U
+        end
+    end
+
+    @testset "single kind, X = $X" for X in (Vector, Pair, Union{})
+        A = Tuple{Type{X},Type{X}}
+        B = Tuple{Type{S},Type{S}} where X<:S<:X
+        @test A == B
+        @test A <: U
+        @test B <: U
+        @test (Tuple{Type{X},Type{S}} where X<:S<:X) <: U
+    end
+
+    let Y = Pair{T,S} where {S,T}
+        @test Pair == Y
+        @test Pair !== Y
+        @test (Tuple{Type{S},Type{S}} where Pair<:S<:Y) <: U
+    end
+
+    @testset "declared TypeEq lower bound" begin
+        A = Tuple{T,Union{T,Int}} where T>:Type{Int}
+        B = Tuple{Any,Any}
+        @test Tuple{Any,Int} <: A
+        @test A <: B
+        @test Union{A,B} === B
+        @test (Tuple{T,Union{T,Int}} where {S,T>:Type{S}}) <: B
+        X = Type{Int}
+        C = Tuple{T,T} where X<:T<:X
+        @test C == Tuple{X,X}
+        @test C == (Tuple{T,T} where {Int<:S<:Int,Type{S}<:T<:Type{S}})
+        @test !(C <: U)
+        @test B <: (Tuple{T,T} where T>:Type{Int})
+        @test !(B <: (Tuple{T,T} where T>:Type{Vector}))
+    end
+
+    # Equivalent spellings of Vector must impose the same diagonal restriction.
+    let Y = Vector{T} where {S,T<:S},
+        A = Tuple{T,T} where T>:Type{Vector},
+        B = Tuple{T,T} where T>:Type{Y}
+        @test Type{Y} == Type{Vector}
+        @test Type{Y} <: UnionAll
+        @test !((1, "x") isa A)
+        @test !((1, "x") isa B)
+    end
+
+    # Fixing S through Ref{S} must give the same diagonal constraint as substituting S.
+    for G in (Tuple{Ref{S},T,T} where {S,T>:Type{S}},
+              Tuple{Ref{S},Vararg{T}} where {S,T>:Type{S}})
+        x = (Ref(1), 1, "x")
+        @test x isa G{Int}
+        @test x isa G
+        @test typeintersect(typeof(x), G) == typeof(x)
+        @test typeintersect(G, typeof(x)) == typeof(x)
+        y = (Ref{Vector}(), 1, "x")
+        @test !(y isa G)
+        @test typeintersect(typeof(y), G) == Union{}
+        @test (Ref{Vector}(), Vector, Pair) isa G
+        @test (Ref{Union{}}(), Union{}, Union{}) isa G
+    end
+
+    # Rechecking S's bounds for both T and V doubles the work at each level.
+    # The UnionAll spelling of the lower bound makes this visible in allocations.
+    let lo = Tuple{T,T} where T>:Integer, pair = Tuple{Any,Any}, hi = pair
+        @test lo == pair
+        for _ in 1:12
+            hi = Tuple{T,V} where {lo<:S<:hi, T>:Type{S}, V>:Type{S}}
+        end
+        @test hi <: pair
+        @test @allocations(hi <: pair) < 1_000
+    end
+
+    @testset "diagonal constraint through an invariant parameter" begin
+        X = Type{Tuple{Int}}
+        A = Tuple{X,X,Ref{X}}
+        B = Tuple{S,S,Ref{S}} where X<:S<:X
+        D = Tuple{T,T,Any} where T
+        @test A == B
+        @test !(A <: D)
+        @test !(B <: D)
+        @test !((Tuple{S,S,Ref{S}} where S<:X) <: D)
+        @test (Tuple{S,S,Ref{S}} where S<:Type{Vector}) <: D
+    end
+
+    @testset "intersection with TypeEq bounds" begin
+        # Intersection needs only one witness: a tag-homogeneous slice of a
+        # multi-kind TypeEq stays nonempty where the subtype direction rejects.
+        Q = Tuple{Type{Tuple{Int}},Type{Tuple{Int}}}
+        A = Tuple{T,T} where T>:Type{Int}
+        D = Tuple{T,T,Any} where T
+        S3 = Tuple{S,S,Ref{S}} where S<:Type{Tuple{Int}}
+        @test typeintersect(U, Q) != Union{}
+        @test typeintersect(A, Tuple{Int,Int}) == Tuple{Int,Int}
+        @test typeintersect(A, Tuple{Int,String}) == Tuple{Int,String}
+        @test typeintersect(D, S3) != Union{}
+        @test typeintersect(U, Tuple{Type{Vector},Type{Vector}}) == Tuple{Type{Vector},Type{Vector}}
+    end
+end
+
 abstract type A64753{T,N} end
 struct B64753{T,N,R} <: A64753{T,N} end
 @testset "issue #64718" begin
